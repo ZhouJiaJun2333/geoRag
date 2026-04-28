@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.env
+backend/uploads/
+backend/.pycache_check/
+
+# Node
+node_modules/
+dist/
+.vite/
+*.log
+*.tsbuildinfo
+
+# Generated outputs
+output/
+mineru_out/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.claude/
+.vscode/
