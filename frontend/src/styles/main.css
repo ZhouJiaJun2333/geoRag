@@ -1,3 +1,5 @@
+@import './tokens.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -9,7 +11,7 @@
     height: 100%;
   }
   body {
-    @apply bg-claude-bg text-claude-ink font-sans antialiased;
+    @apply bg-brand-bg text-brand-ink font-sans antialiased;
     font-feature-settings: "ss01", "cv11";
   }
   * {
@@ -91,4 +93,46 @@
     line-height: 18px;
     margin: 0 2px;
   }
+
+  /* ---- 门户通用元件（藏青+金 / yzsfxy 观感） ---- */
+  .shell {
+    @apply mx-auto w-full max-w-shell px-5 sm:px-6;
+  }
+  .eyebrow {
+    @apply text-xs font-extrabold uppercase tracking-[0.18em] text-brand-goldDeep;
+  }
+  .h-serif {
+    font-family: var(--font-serif);
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold transition-all duration-200 ease-brand disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-solid {
+    @apply btn bg-brand-red text-white shadow-soft hover:bg-brand-redDeep hover:-translate-y-0.5;
+  }
+  .btn-gold {
+    @apply btn bg-brand-gold text-brand-navyDeep hover:bg-brand-goldDeep hover:-translate-y-0.5;
+  }
+  .btn-navy {
+    @apply btn bg-brand-navy text-white hover:bg-brand-navyDeep hover:-translate-y-0.5;
+  }
+  .btn-ghost-light {
+    @apply btn border border-white/50 text-white hover:bg-white/10;
+  }
+  .btn-outline {
+    @apply btn border border-brand-line bg-white text-brand-ink hover:border-brand-navy/40 hover:text-brand-navy;
+  }
+  .surface {
+    @apply rounded-card border border-brand-line bg-brand-panel shadow-soft;
+  }
+  .field {
+    @apply w-full rounded-xl border border-brand-line bg-white px-3.5 py-2.5 text-sm text-brand-ink placeholder:text-brand-muted transition focus:border-brand-blue focus:outline-none focus:ring-4 focus:ring-brand-blue/10;
+  }
+}
+
+/* ---- 训练报告打印样式 ---- */
+@media print {
+  body { background: #fff !important; }
+  .no-print { display: none !important; }
+  .print-area { box-shadow: none !important; border: none !important; }
 }

@@ -18,6 +18,7 @@ from app.models.chunk import Chunk
 from app.models.document import Document, DocumentStatus
 from app.models.kb import KnowledgeBase
 from app.services.chunker import chunk_pages
+from app.services.mineru_parser import collect_page_images
 from app.services.parser_dispatcher import parse_pdf
 from app.services.rag.bm25_cache import invalidate as invalidate_bm25
 from app.services.rag.embedder import embed_texts
@@ -102,6 +103,18 @@ def ingest_document(document_id: int) -> dict:
                     "未解析到任何可用文本。可能是扫描件 PDF，需等待 M6 的 OCR 回退。"
                 )
 
+            # Build a page -> images map from MinerU's content_list so each
+            # chunk can carry figures on its page(s). This is decoupled from
+            # text parsing: PDF_PARSER=legacy can still use MinerU figures.
+            try:
+                if (settings.pdf_image_extractor or "mineru").lower() == "mineru":
+                    page_images = collect_page_images(path, ensure=True)
+                else:
+                    page_images = {}
+            except Exception as e:
+                log.warning("collect_page_images failed for doc %d: %s", doc.id, e)
+                page_images = {}
+
             # Persist chunks to MySQL first (to mint FK ids)
             chunk_rows: list[Chunk] = []
             for p in pieces:
@@ -117,6 +130,20 @@ def ingest_document(document_id: int) -> dict:
                     meta["tables"] = p.tables
                 if p.formulas:
                     meta["formulas"] = p.formulas
+                # Attach images across the chunk's page span (dedup by src).
+                if page_images:
+                    pages_span = range(p.page, (p.page_end or p.page) + 1)
+                    imgs: list[dict] = []
+                    seen_src: set[str] = set()
+                    for pg in pages_span:
+                        for im in page_images.get(pg, []):
+                            src = im.get("src")
+                            if not src or src in seen_src:
+                                continue
+                            seen_src.add(src)
+                            imgs.append({"src": src, "page": pg, "caption": im.get("caption") or ""})
+                    if imgs:
+                        meta["images"] = imgs
                 row = Chunk(
                     document_id=doc.id,
                     kb_id=doc.kb_id,
@@ -134,40 +161,42 @@ def ingest_document(document_id: int) -> dict:
                 db.refresh(row)
             _update_status(db, document_id, progress=40)
 
-            # 3. Embed in batches
-            _update_status(db, document_id, status=DocumentStatus.embedding, progress=45)
-            collection = ensure_collection(kb.id)
-            batch_size = 32
             total_chunks = len(chunk_rows)
-            done = 0
-            for i in range(0, total_chunks, batch_size):
-                batch = chunk_rows[i : i + batch_size]
-                vectors = embed_texts([c.text for c in batch], model=kb.embedding_model)
-                points: list[qm.PointStruct] = []
-                for c, v in zip(batch, vectors):
-                    pid = str(uuid.uuid4())
-                    c.qdrant_point_id = pid
-                    points.append(
-                        qm.PointStruct(
-                            id=pid,
-                            vector=v,
-                            payload={
-                                "kb_id": c.kb_id,
-                                "document_id": c.document_id,
-                                "chunk_id": c.id,
-                                "type": "chunk",
-                                "page": c.page,
-                                "seq": c.seq,
-                                "filename": doc.filename,
-                                "text": c.text[:500],
-                            },
+            # 3. Embed in batches — skipped in the BM25-only (书院/MiMo) build,
+            # which has no local embedding model. BM25 indexes from MySQL text.
+            if settings.rag_vector_enabled:
+                _update_status(db, document_id, status=DocumentStatus.embedding, progress=45)
+                collection = ensure_collection(kb.id)
+                batch_size = 32
+                done = 0
+                for i in range(0, total_chunks, batch_size):
+                    batch = chunk_rows[i : i + batch_size]
+                    vectors = embed_texts([c.text for c in batch], model=kb.embedding_model)
+                    points: list[qm.PointStruct] = []
+                    for c, v in zip(batch, vectors):
+                        pid = str(uuid.uuid4())
+                        c.qdrant_point_id = pid
+                        points.append(
+                            qm.PointStruct(
+                                id=pid,
+                                vector=v,
+                                payload={
+                                    "kb_id": c.kb_id,
+                                    "document_id": c.document_id,
+                                    "chunk_id": c.id,
+                                    "type": "chunk",
+                                    "page": c.page,
+                                    "seq": c.seq,
+                                    "filename": doc.filename,
+                                    "text": c.text[:500],
+                                },
+                            )
                         )
-                    )
-                upsert_points(collection, points)
-                db.commit()
-                done += len(batch)
-                pct = 45 + int(50 * done / max(total_chunks, 1))
-                _update_status(db, document_id, progress=min(pct, 95))
+                    upsert_points(collection, points)
+                    db.commit()
+                    done += len(batch)
+                    pct = 45 + int(50 * done / max(total_chunks, 1))
+                    _update_status(db, document_id, progress=min(pct, 95))
 
             _update_status(db, document_id, status=DocumentStatus.done, progress=100, error=None)
             # BM25 cache must be rebuilt next time the retriever queries this KB

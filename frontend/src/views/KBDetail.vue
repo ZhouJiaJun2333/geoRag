@@ -329,7 +329,7 @@ async function onReingest(doc: DocumentRow, e: Event) {
 }
 
 function back() {
-  router.push('/kb')
+  router.push('/admin/kb')
 }
 
 const activeDoc = computed(() => docs.value.find((d) => d.id === activeDocId.value))

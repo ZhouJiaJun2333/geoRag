@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    app_name: str = "GeoRag"
+    app_name: str = "赣书院·智典"
     env: str = "dev"
     debug: bool = True
     db_echo: bool = False
@@ -30,11 +30,38 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://127.0.0.1:11434"
     embed_model: str = "bge-m3:latest"
     embedding_dim: int = 1024
-    default_chat_model: str = "gemma3:4b"
+    default_chat_model: str = "mimo-v2.5"
+
+    # LLM provider: "mimo" (Xiaomi MiMo cloud, Anthropic Messages API) or
+    # "ollama" (local). The geological-era code used Ollama; the 书院 build
+    # defaults to MiMo and keeps the Ollama path behind this switch.
+    llm_provider: str = "mimo"
+    # MiMo (小米) multimodal LLM — Anthropic-compatible Messages API.
+    # The API key MUST come from the MIMO_API_KEY environment variable; never
+    # hard-code it. base_url is the host root; "/v1/messages" is appended.
+    # NOTE: use "mimo-v2.5" (全模态理解, accepts images) — "mimo-v2.5-pro" is
+    # text-only and will ignore/reject image content blocks.
+    mimo_api_key: str = ""
+    mimo_base_url: str = "https://api.xiaomimimo.com/anthropic"
+    mimo_model: str = "mimo-v2.5"
+    mimo_max_tokens: int = 2048
+
+    minimax_api_key: str = ""
+    minimax_base_url: str = "https://api.minimaxi.com/anthropic"
+    minimax_model: str = "MiniMax-M2.7"
+    minimax_max_tokens: int = 2048
 
     jwt_secret: str = "change-me"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440
+
+    # 管理后台：role == "admin" 或用户名在此列表者可访问 /admin。
+    # 逗号分隔，env: ADMIN_USERNAMES=alice,bob —— 便于免改库指定管理员。
+    admin_usernames: str = ""
+
+    @property
+    def admin_username_set(self) -> set[str]:
+        return {u.strip() for u in (self.admin_usernames or "").split(",") if u.strip()}
 
     upload_dir: str = "./uploads"
     cors_origins: str = "http://localhost:5173"
@@ -54,6 +81,19 @@ class Settings(BaseSettings):
     rag_min_vector_score: float = 0.25
     rag_min_qa_score: float = 0.30
     rag_context_max_chars: int = 3200
+    # Vector/QA channels need an embedding model (bge-m3). The 书院 build runs
+    # MiMo-only with no local model, so vector retrieval is disabled and the
+    # retriever falls back to BM25 keyword search over the academy corpus.
+    rag_vector_enabled: bool = False
+    # 图文: how many images to surface to the UI per answer, and how many of
+    # those to also base64-encode and feed to the MiMo multimodal model.
+    rag_max_images: int = 4
+    rag_max_images_to_llm: int = 4
+    # 自备书院图片：用户手工整理的高清图，按书院名分子目录存放
+    #   <academy_images_dir>/<书院名>/*.jpg|png|...
+    # 问到某书院时优先取这里的图（比 PDF 抽取的更可控）。
+    academy_images_dir: str = "./academy_images"
+    academy_images_manifest: str = "manifest.json"
     # RAG relevance gate: prevents unrelated prompts from receiving arbitrary
     # citations just because a KB is selected in the chat UI.
     rag_gate_enabled: bool = True
@@ -67,7 +107,8 @@ class Settings(BaseSettings):
     # LLM keep-alive (Ollama): how long to keep a model resident between calls.
     ollama_keep_alive: str = "30m"
     # Warm models during app startup to avoid first-request latency spike.
-    warm_models_on_start: bool = True
+    # Only relevant for the Ollama provider; off by default for the MiMo build.
+    warm_models_on_start: bool = False
     warm_reranker_on_start: bool = False
 
     # QA enrichment is useful but expensive. Keep it manual by default so
@@ -76,10 +117,14 @@ class Settings(BaseSettings):
 
     # PDF parsing
     pdf_parser: str = "mineru"  # "mineru" | "legacy"
+    # Keep figure extraction on MinerU even when PDF_PARSER=legacy.
+    pdf_image_extractor: str = "mineru"  # "mineru" | "none"
     mineru_output_dir: str = "./mineru_out"
     mineru_lang: str = "ch"
     mineru_backend: str = "pipeline"  # "pipeline" (CPU-safe) | "vlm-*" | "hybrid-*"
     mineru_parse_method: str = "auto"  # "auto" | "ocr" | "txt"
+    mineru_model_source: str = "modelscope"  # "modelscope" | "huggingface" | "local"
+    hf_home: str = ""
     hf_endpoint: str = "https://hf-mirror.com"
 
     @property

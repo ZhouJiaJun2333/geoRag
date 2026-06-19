@@ -32,4 +32,7 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(16))  # user | assistant | system
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # 图文: gallery shown under the answer (curated + PDF-extracted figures).
+    # Persisted so reloading a conversation keeps the images.
+    images: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

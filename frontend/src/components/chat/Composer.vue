@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, nextTick, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 const props = defineProps<{ streaming: boolean }>()
 const emit = defineEmits<{
@@ -44,7 +44,7 @@ function submit() {
         ref="taRef"
         v-model="value"
         rows="1"
-        placeholder="给 GeoRag 发送消息…"
+        placeholder="向豫章书院智能体发送消息..."
         class="flex-1 resize-none bg-transparent px-3 py-2 text-[15px] leading-6 text-claude-ink placeholder:text-claude-muted focus:outline-none"
         @keydown="onKey"
         @input="autoGrow"
@@ -53,7 +53,7 @@ function submit() {
         v-if="!streaming"
         class="h-9 w-9 shrink-0 rounded-full bg-claude-accent text-white transition-colors duration-200 ease-claude hover:bg-claude-accentHover disabled:opacity-40"
         :disabled="!value.trim()"
-        :title="'发送'"
+        title="发送"
         @click="submit"
       >
         <svg viewBox="0 0 24 24" class="mx-auto h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>

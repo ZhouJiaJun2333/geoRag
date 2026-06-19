@@ -8,6 +8,7 @@ export interface UserInfo {
   username: string
   email: string | null
   role: string
+  is_admin?: boolean
 }
 
 const TOKEN_KEY = 'georag_token'
@@ -16,6 +17,7 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(localStorage.getItem(TOKEN_KEY))
   const user = ref<UserInfo | null>(null)
   const isAuthed = computed(() => !!token.value)
+  const isAdmin = computed(() => !!user.value?.is_admin)
 
   function setToken(t: string | null) {
     token.value = t
@@ -48,5 +50,5 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
   }
 
-  return { token, user, isAuthed, login, register, fetchMe, logout, setToken }
+  return { token, user, isAuthed, isAdmin, login, register, fetchMe, logout, setToken }
 })

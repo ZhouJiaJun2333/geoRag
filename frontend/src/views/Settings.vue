@@ -49,7 +49,7 @@ const nav = [
     <div class="settings-scroll flex-1 overflow-y-auto">
       <div class="mx-auto w-full max-w-4xl px-6 py-8 lg:px-10">
         <header class="mb-8">
-          <p class="text-xs font-medium uppercase tracking-[0.18em] text-claude-accent">GeoRag</p>
+          <p class="text-xs font-medium uppercase tracking-[0.18em] text-claude-accent">赣书院·智典</p>
           <h1 class="mt-2 text-2xl font-semibold">系统设置</h1>
           <p class="mt-2 max-w-2xl text-sm leading-relaxed text-claude-muted">
             调整模型行为、默认提示词和检索策略。这里的设置会作为新会话的默认值，也会影响当前聊天栏的快捷开关。
@@ -68,7 +68,7 @@ const nav = [
 
             <div class="grid gap-4 lg:grid-cols-2">
               <label class="block">
-                <span class="mb-1 block text-xs text-claude-muted">对话模型 (Ollama)</span>
+                <span class="mb-1 block text-xs text-claude-muted">对话模型</span>
                 <select v-model="settings.state.model" class="input">
                   <option v-for="m in settings.models" :key="m.name" :value="m.name">
                     {{ m.name }}{{ m.parameter_size ? ` · ${m.parameter_size}` : '' }}
@@ -150,7 +150,7 @@ const nav = [
               <input
                 v-model="newPresetName"
                 class="input flex-1 text-xs"
-                placeholder="预设名称，例如：探矿 · 储量估算助手"
+                placeholder="预设名称，例如：书院 · 沿革讲学助手"
                 @keyup.enter="saveAsPreset"
               />
               <button

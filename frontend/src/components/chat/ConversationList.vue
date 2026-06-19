@@ -29,7 +29,7 @@ async function onDelete(id: number, e: Event) {
 <template>
   <div class="flex h-full w-64 flex-col border-r border-claude-border bg-claude-panel">
     <div class="flex items-center justify-between px-4 pb-2 pt-4">
-      <h2 class="font-serif text-lg">GeoRag</h2>
+      <h2 class="font-serif text-lg">赣书院·智典</h2>
     </div>
     <button
       class="mx-3 mb-3 flex items-center gap-2 rounded-xl border border-claude-border bg-white px-3 py-2 text-sm text-claude-ink shadow-soft transition-colors hover:border-claude-accent/40 hover:bg-claude-bubbleUser"

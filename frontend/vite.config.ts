@@ -1,8 +1,12 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'node:path'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, __dirname, '')
+  const apiTarget = env.VITE_API_TARGET || 'http://127.0.0.1:8000'
+
+  return {
   plugins: [vue()],
   resolve: {
     alias: {
@@ -13,7 +17,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: apiTarget,
         changeOrigin: true,
       },
     },
@@ -36,4 +40,5 @@ export default defineConfig({
       },
     },
   },
+  }
 })

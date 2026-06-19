@@ -3,7 +3,7 @@ from sqlalchemy import select, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, is_admin, require_admin
 from app.models.chunk import Chunk
 from app.models.document import Document
 from app.models.kb import KBMember, KBPermission, KnowledgeBase
@@ -24,8 +24,8 @@ async def _load_kb(db: AsyncSession, user: User, kb_id: int, *, write: bool = Fa
     ).scalar_one_or_none()
     if kb is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "知识库不存在")
-    # Owner shortcut
-    if kb.owner_id == user.id:
+    # Owner / 管理员 shortcut（管理员可管理任意知识库）
+    if kb.owner_id == user.id or is_admin(user):
         return kb
     # Otherwise membership
     member = (
@@ -34,6 +34,9 @@ async def _load_kb(db: AsyncSession, user: User, kb_id: int, *, write: bool = Fa
         )
     ).scalar_one_or_none()
     if member is None:
+        # 公开 KB 允许任何登录用户「读」（供公开官网 AI 使用）；写仍需所有者/成员。
+        if not write and kb.is_public:
+            return kb
         raise HTTPException(status.HTTP_403_FORBIDDEN, "无权访问该知识库")
     if write and member.permission == KBPermission.read:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "无写入权限")
@@ -59,9 +62,6 @@ async def _kb_out(db: AsyncSession, kb: KnowledgeBase) -> KBOut:
 
 @router.get("", response_model=list[KBOut])
 async def list_kbs(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    # Owned + member-of, deduped
-    owned = select(KnowledgeBase.id).where(KnowledgeBase.owner_id == user.id)
-    joined = select(KBMember.kb_id).where(KBMember.user_id == user.id)
     doc_counts = (
         select(Document.kb_id, func.count(Document.id).label("document_count"))
         .group_by(Document.kb_id)
@@ -72,19 +72,23 @@ async def list_kbs(db: AsyncSession = Depends(get_db), user: User = Depends(get_
         .group_by(Chunk.kb_id)
         .subquery()
     )
-    rows = (
-        await db.execute(
-            select(
-                KnowledgeBase,
-                func.coalesce(doc_counts.c.document_count, 0),
-                func.coalesce(chunk_counts.c.chunk_count, 0),
-            )
-            .where(KnowledgeBase.id.in_(owned.union(joined)))
-            .outerjoin(doc_counts, doc_counts.c.kb_id == KnowledgeBase.id)
-            .outerjoin(chunk_counts, chunk_counts.c.kb_id == KnowledgeBase.id)
-            .order_by(desc(KnowledgeBase.created_at))
+    stmt = (
+        select(
+            KnowledgeBase,
+            func.coalesce(doc_counts.c.document_count, 0),
+            func.coalesce(chunk_counts.c.chunk_count, 0),
         )
-    ).all()
+        .outerjoin(doc_counts, doc_counts.c.kb_id == KnowledgeBase.id)
+        .outerjoin(chunk_counts, chunk_counts.c.kb_id == KnowledgeBase.id)
+        .order_by(desc(KnowledgeBase.created_at))
+    )
+    # 管理员看全部知识库；普通用户看 自己的 + 加入的 + 公开的。
+    if not is_admin(user):
+        owned = select(KnowledgeBase.id).where(KnowledgeBase.owner_id == user.id)
+        joined = select(KBMember.kb_id).where(KBMember.user_id == user.id)
+        public = select(KnowledgeBase.id).where(KnowledgeBase.is_public.is_(True))
+        stmt = stmt.where(KnowledgeBase.id.in_(owned.union(joined, public)))
+    rows = (await db.execute(stmt)).all()
     out: list[KBOut] = []
     for kb, doc_count, chunk_count in rows:
         data = KBOut.model_validate(kb)
@@ -98,7 +102,7 @@ async def list_kbs(db: AsyncSession = Depends(get_db), user: User = Depends(get_
 async def create_kb(
     data: KBCreate,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
 ):
     kb = KnowledgeBase(
         name=data.name,
@@ -141,7 +145,7 @@ async def update_kb(
     kb_id: int,
     data: KBUpdate,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
 ):
     kb = await _load_kb(db, user, kb_id, write=True)
     for field, value in data.model_dump(exclude_unset=True).items():
@@ -155,11 +159,11 @@ async def update_kb(
 async def delete_kb(
     kb_id: int,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
 ):
     kb = await _load_kb(db, user, kb_id, write=True)
-    if kb.owner_id != user.id:
-        raise HTTPException(403, "只有所有者可以删除知识库")
+    if kb.owner_id != user.id and not is_admin(user):
+        raise HTTPException(403, "只有所有者或管理员可以删除知识库")
     await db.delete(kb)
     await db.commit()
     drop_collection(kb_id)
@@ -170,7 +174,7 @@ async def generate_qa_for_kb(
     kb_id: int,
     model: str | None = None,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
 ):
     """Kick off async QA-pair generation across every document in the KB.
 

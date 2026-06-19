@@ -26,6 +26,7 @@ class KBUpdate(BaseModel):
     qa_enabled: bool | None = None
     qa_model: str | None = None
     qa_pairs_per_chunk: int | None = Field(default=None, ge=1, le=3)
+    is_public: bool | None = None
 
     @model_validator(mode="after")
     def check_chunk_overlap(self):
@@ -50,6 +51,7 @@ class KBOut(BaseModel):
     qa_model: str | None
     qa_pairs_per_chunk: int = 2
     qdrant_collection: str
+    is_public: bool = False
     created_at: datetime
     # Computed
     document_count: int = 0
@@ -69,6 +71,8 @@ class DocumentOut(BaseModel):
     progress: int
     error: str | None
     metadata: dict | None = Field(default=None, validation_alias="meta")
+    image_count: int = 0
+    image_preview: list[dict] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 

@@ -77,7 +77,13 @@ def parse_with_mineru(
 
     # Encourage local connections to bypass proxy when the worker inherits one
     os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,hf-mirror.com")
-    os.environ.setdefault("HF_ENDPOINT", settings.hf_endpoint)
+    if settings.hf_endpoint.strip():
+        os.environ["HF_ENDPOINT"] = settings.hf_endpoint
+    else:
+        os.environ.pop("HF_ENDPOINT", None)
+    if settings.hf_home.strip():
+        os.environ["HF_HOME"] = settings.hf_home
+    os.environ["MINERU_MODEL_SOURCE"] = settings.mineru_model_source
 
     # Imported lazily so the rest of the system still boots if MinerU is missing
     from mineru.cli.common import do_parse, read_fn
@@ -118,6 +124,86 @@ def parse_with_mineru(
     raw_blocks = json.loads(cl_path.read_text(encoding="utf-8"))
     total_pages, pages = _blocks_to_pages(raw_blocks)
     return pages, total_pages
+
+
+def _find_content_list(stem: str, output_dir: str | Path | None = None) -> Path | None:
+    """Locate the MinerU ``*_content_list.json`` for a parsed PDF stem."""
+    out_root = Path(output_dir or settings.mineru_output_dir)
+    method_dir = settings.mineru_parse_method
+    cand = out_root / stem / method_dir / f"{stem}_content_list.json"
+    if cand.exists():
+        return cand
+    hits = list(out_root.rglob(f"{stem}_content_list.json"))
+    return hits[0] if hits else None
+
+
+def ensure_mineru_content_list(
+    pdf_path: str | Path,
+    output_dir: str | Path | None = None,
+) -> Path | None:
+    """Return MinerU content_list for ``pdf_path``, running MinerU if missing."""
+    pdf_path = Path(pdf_path)
+    cl_path = _find_content_list(pdf_path.stem, output_dir)
+    if cl_path is not None:
+        return cl_path
+    parse_with_mineru(pdf_path, output_dir)
+    return _find_content_list(pdf_path.stem, output_dir)
+
+
+def collect_page_images(
+    pdf_or_stem: str | Path,
+    output_dir: str | Path | None = None,
+    *,
+    ensure: bool = False,
+) -> dict[int, list[dict]]:
+    """Map 1-based page → list of ``{"img_path", "caption", "src"}`` for a parsed PDF.
+
+    Reads the raw ``content_list.json`` so we capture *every* figure on a page
+    (including bare, caption-less ones), which the sentence-based chunker drops.
+    ``src`` is the web path under the static mount: ``<stem>/<method>/<img_path>``.
+    """
+    maybe_path = Path(pdf_or_stem)
+    pdf_path = maybe_path if maybe_path.suffix.lower() == ".pdf" else None
+    stem = pdf_path.stem if pdf_path is not None else str(pdf_or_stem)
+
+    cl_path = _find_content_list(stem, output_dir)
+    if cl_path is None and ensure and pdf_path is not None and pdf_path.exists():
+        try:
+            cl_path = ensure_mineru_content_list(pdf_path, output_dir)
+        except Exception as e:
+            log.warning("collect_page_images: MinerU image extraction failed for %s: %s", pdf_path, e)
+            return {}
+    if cl_path is None:
+        return {}
+    try:
+        raw = json.loads(cl_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        log.warning("collect_page_images: failed reading %s: %s", cl_path, e)
+        return {}
+
+    method_dir = cl_path.parent.name  # actual method subdir ("auto"/"ocr"/"txt")
+    by_page: dict[int, list[dict]] = {}
+    seen: set[str] = set()
+    for b in raw:
+        if (b.get("type") or "").lower() not in ("image", "chart"):
+            continue
+        img_path = (b.get("img_path") or "").strip()
+        if not img_path or img_path in seen:
+            continue
+        if not (cl_path.parent / img_path).exists():
+            log.warning("collect_page_images: missing image file %s under %s", img_path, cl_path.parent)
+            continue
+        seen.add(img_path)
+        page_1idx = int(b.get("page_idx", 0)) + 1
+        caption = _join_list(b.get("image_caption") or b.get("chart_caption"))
+        by_page.setdefault(page_1idx, []).append(
+            {
+                "img_path": img_path,
+                "caption": caption,
+                "src": f"{stem}/{method_dir}/{img_path}".replace("\\", "/"),
+            }
+        )
+    return by_page
 
 
 def _blocks_to_pages(raw_blocks: list[dict]) -> tuple[int, list[PageText]]:

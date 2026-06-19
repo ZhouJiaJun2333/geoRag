@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import json
 import logging
 import time
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -17,8 +19,10 @@ from app.models.conversation import Conversation, Message
 from app.models.kb import KBMember, KnowledgeBase
 from app.models.user import User
 from app.schemas.chat import ChatSendIn
+from app.services.academies import detect_academies, images_for_academies
+from app.services.llm import chat_stream as llm_chat_stream
 from app.services.ollama_client import ollama
-from app.services.rag.context import build_rag_system_prompt, citations_payload
+from app.services.rag.context import build_rag_system_prompt, citations_payload, collect_images
 from app.services.rag.gate import decide_rag_context, should_attempt_rag
 from app.services.rag.reranker import rerank as cross_encoder_rerank
 from app.services.rag.retriever import retrieve
@@ -44,6 +48,60 @@ def _sse(event: str, data: dict) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
 
 
+def _image_root(kind: str | None) -> Path:
+    """Filesystem root for an image `kind`: curated academy images vs MinerU."""
+    if kind == "academy":
+        return Path(settings.academy_images_dir)
+    return Path(settings.mineru_output_dir)
+
+
+def _encode_image_downscaled(fp: Path, max_dim: int = 1024, quality: int = 80) -> dict:
+    """Downscale + re-encode an image to JPEG base64 for the multimodal LLM.
+
+    The curated photos can be 10MB+ each; sending originals would blow up the
+    request body (and MiMo may reject it). We cap the long edge to `max_dim`
+    and re-encode as JPEG, which brings each image down to ~100–200KB.
+    """
+    from io import BytesIO
+    from PIL import Image
+
+    with Image.open(fp) as img:
+        img = img.convert("RGB")
+        img.thumbnail((max_dim, max_dim))
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=quality)
+    return {
+        "media_type": "image/jpeg",
+        "data": base64.b64encode(buf.getvalue()).decode("ascii"),
+    }
+
+
+def _load_images_b64(images: list[dict], limit: int) -> list[dict]:
+    """Resolve collected image `src` paths under their root (academy/mineru),
+    downscale, and base64-encode up to `limit` of them for the multimodal LLM."""
+    out: list[dict] = []
+    for im in images:
+        if len(out) >= limit:
+            break
+        src = (im.get("src") or "").lstrip("/")
+        if not src:
+            continue
+        root = _image_root(im.get("kind"))
+        fp = (root / src).resolve()
+        # Containment guard: never read outside the assets root.
+        try:
+            fp.relative_to(root.resolve())
+        except ValueError:
+            continue
+        if not fp.is_file():
+            continue
+        try:
+            out.append(_encode_image_downscaled(fp))
+        except Exception as e:
+            log.warning("failed to encode image %s: %s", fp, e)
+    return out
+
+
 def _run_retrieve(kb_ids: list[int], query: str, top_k: int, rerank: bool = False):
     """Run hybrid retrieval synchronously on a fresh DB session (called via asyncio.to_thread)."""
     with _get_sync_session() as db:
@@ -67,6 +125,64 @@ async def _load_history(db: AsyncSession, conv_id: int, limit: int = 40) -> list
     return [{"role": m.role, "content": m.content} for m in rows]
 
 
+async def _load_recent_image_srcs(db: AsyncSession, conv_id: int, limit: int = 8) -> set[str]:
+    rows = (
+        await db.execute(
+            select(Message.images)
+            .where(
+                Message.conversation_id == conv_id,
+                Message.role == "assistant",
+                Message.images.is_not(None),
+            )
+            .order_by(desc(Message.id))
+            .limit(limit)
+        )
+    ).scalars().all()
+    srcs: set[str] = set()
+    for images in rows:
+        for im in images or []:
+            if isinstance(im, dict) and im.get("src"):
+                srcs.add(str(im["src"]))
+    return srcs
+
+
+def _is_image_followup(query: str) -> bool:
+    q = query or ""
+    image_words = ("图", "图片", "照片", "相片", "配图", "画面")
+    followup_words = ("其他", "别的", "更多", "还有", "再", "另外", "换", "有没有")
+    return any(w in q for w in image_words) or any(w in q for w in followup_words)
+
+
+def _wants_more_images(query: str) -> bool:
+    q = query or ""
+    return any(w in q for w in ("其他", "别的", "更多", "还有", "再来", "换一批", "另外"))
+
+
+def _recent_academies(history: list[dict], limit: int = 8) -> list[str]:
+    found: list[str] = []
+    for msg in reversed(history[-limit:]):
+        for name in detect_academies(msg.get("content") or ""):
+            if name not in found:
+                found.append(name)
+        if found:
+            break
+    return found
+
+
+def _contextual_rag_query(query: str, history: list[dict]) -> tuple[str, list[str]]:
+    detected = detect_academies(query)
+    if detected:
+        # Add the canonical academy name as retrieval text when the user typed
+        # a short alias such as "白鹿书院"; BM25 then sees "白鹿洞书院".
+        prefix = " ".join(name for name in detected if name not in query)
+        return (f"{prefix} {query}".strip() if prefix else query), detected
+
+    recent = _recent_academies(history[:-1])
+    if recent and _is_image_followup(query):
+        return f"{' '.join(recent)} {query}", recent
+    return query, []
+
+
 async def _require_kb_read_all(
     db: AsyncSession,
     user: User,
@@ -85,7 +201,11 @@ async def _require_kb_read_all(
             )
             .where(
                 KnowledgeBase.id.in_(deduped),
-                or_(KnowledgeBase.owner_id == user.id, KBMember.id.is_not(None)),
+                or_(
+                    KnowledgeBase.owner_id == user.id,
+                    KBMember.id.is_not(None),
+                    KnowledgeBase.is_public.is_(True),
+                ),
             )
         )
     ).scalars().all()
@@ -182,7 +302,12 @@ async def chat_stream(
 
     # If the user switched the conversation's model, best-effort unload the old
     # one so Ollama can free its weights rather than keep two models resident.
-    if previous_model and previous_model != model:
+    # No-op for the MiMo cloud provider (nothing resident locally).
+    if (
+        settings.llm_provider.lower() == "ollama"
+        and previous_model
+        and previous_model != model
+    ):
         asyncio.create_task(ollama.unload(previous_model))
 
     # Persist user message
@@ -193,6 +318,9 @@ async def chat_stream(
 
     # Load history up-front (uses this request's async session, which is closed after body returns).
     history = await _load_history(db, conv.id)
+    rag_query, detected_academies = _contextual_rag_query(data.message, history)
+    recent_image_srcs = await _load_recent_image_srcs(db, conv.id)
+    exclude_recent_images = recent_image_srcs if _wants_more_images(data.message) else set()
 
     conv_id = conv.id
     conv_title_needs_update = conv.title in ("新对话", "") or conv.title == data.message[:32]
@@ -218,8 +346,9 @@ async def chat_stream(
 
         retrieved = []
         citations_out: list[dict] = []
+        images_out: list[dict] = []
         effective_system = system_prompt or ""
-        if rag_enabled and kb_ids and settings.rag_gate_enabled and not should_attempt_rag(data.message):
+        if rag_enabled and kb_ids and settings.rag_gate_enabled and not should_attempt_rag(rag_query):
             gate_reason = "query_not_rag_like"
             yield _sse("rag_skipped", {"reason": "query_not_rag_like"})
         elif rag_enabled and kb_ids:
@@ -235,13 +364,13 @@ async def chat_stream(
                 retrieved = await asyncio.to_thread(
                     _run_retrieve,
                     list(kb_ids),
-                    data.message,
+                    rag_query,
                     retrieve_top_k,
                     False if gate_before_rerank else rerank_on,
                 )
                 retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
                 if settings.rag_gate_enabled:
-                    decision = decide_rag_context(data.message, retrieved)
+                    decision = decide_rag_context(rag_query, retrieved)
                     gate_reason = decision.reason
                     log.info(
                         "rag_gate conv_id=%s use=%s reason=%s overlap=%.3f rrf=%.4f vector=%.4f qa=%.4f bm25=%.4f",
@@ -270,13 +399,14 @@ async def chat_stream(
                     if gate_before_rerank:
                         rerank_started = time.perf_counter()
                         retrieved = await asyncio.to_thread(
-                            _run_rerank, data.message, retrieved, int(top_k)
+                            _run_rerank, rag_query, retrieved, int(top_k)
                         )
                         rerank_ms = (time.perf_counter() - rerank_started) * 1000
                     else:
                         retrieved = retrieved[: int(top_k)]
                     effective_system = build_rag_system_prompt(system_prompt, retrieved)
                     citations_out = citations_payload(retrieved, gate_reason=gate_reason)
+                    images_out = collect_images(retrieved)
             except Exception as e:
                 retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
                 log.exception("retrieval failed: %s", e)
@@ -287,25 +417,61 @@ async def chat_stream(
             msgs.append({"role": "system", "content": effective_system})
         msgs.extend(history)
 
+        # 自备书院图片：当问题点名某书院时，优先注入用户手工整理的高清图，
+        # 与 PDF 抽取图去重合并（独立于 RAG 是否命中）。
+        detected = detected_academies
+        curated: list[dict] = []
+        if detected:
+            curated = images_for_academies(
+                detected,
+                settings.academy_images_dir,
+                max_total=settings.rag_max_images,
+                exclude_srcs=exclude_recent_images,
+            )
+            if curated:
+                seen_src = {im.get("src") for im in images_out}
+                images_out = (
+                    [im for im in curated if im.get("src") not in seen_src] + images_out
+                )[: settings.rag_max_images]
+        log.debug(
+            "image pipeline: detected=%s curated=%d images_out=%d",
+            detected,
+            len(curated),
+            len(images_out),
+        )
+
         if citations_out:
             yield _sse("citations", {"items": citations_out})
+        if images_out:
+            # 图文: hand the gallery to the frontend (web URLs) and prepare a
+            # capped base64 subset for the multimodal model to actually see.
+            yield _sse("images", {"items": images_out})
+
+        llm_images = (
+            _load_images_b64(images_out, settings.rag_max_images_to_llm)
+            if images_out
+            else None
+        )
 
         full = ""
         try:
-            async for delta in ollama.chat_stream(
+            async for delta in llm_chat_stream(
                 model=model,
                 messages=msgs,
                 temperature=temperature,
                 top_p=top_p,
                 think=think,
+                images=llm_images,
             ):
                 if await request.is_disconnected():
                     break
-                if "thinking" in delta:
+                # Only surface reasoning when the user has thinking enabled.
+                # MiMo may stream reasoning regardless of the request flag, so we
+                # gate forwarding here to honour the UI toggle (think=False/None
+                # hides the "thinking…" trace entirely).
+                if "thinking" in delta and think:
                     if first_thinking_ms is None:
                         first_thinking_ms = (time.perf_counter() - request_started) * 1000
-                    # Pass reasoning deltas straight through so the UI can show
-                    # "thinking…" progress; NOT persisted to message.content.
                     yield _sse("thinking", {"content": delta["thinking"]})
                 if "content" in delta:
                     if first_content_ms is None:
@@ -325,6 +491,7 @@ async def chat_stream(
                 role="assistant",
                 content=full,
                 citations=citations_out or None,
+                images=images_out or None,
             )
             s2.add(assistant_msg)
             if conv_title_needs_update:

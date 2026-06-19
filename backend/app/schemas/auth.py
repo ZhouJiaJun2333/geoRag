@@ -24,6 +24,8 @@ class UserOut(BaseModel):
     email: str | None
     role: str
     is_active: bool
+    # 有效管理员（role == 'admin' 或用户名在 ADMIN_USERNAMES），前端据此显示管理后台。
+    is_admin: bool = False
     created_at: datetime
 
     class Config:

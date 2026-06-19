@@ -2,9 +2,15 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useKBStore } from '@/stores/kb'
+import { updateKB } from '@/api/kb'
 
 const kb = useKBStore()
 const router = useRouter()
+
+async function togglePublic(item: { id: number; is_public: boolean }) {
+  await updateKB(item.id, { is_public: !item.is_public })
+  await kb.load()
+}
 
 const showCreate = ref(false)
 const form = ref({
@@ -27,7 +33,7 @@ async function submit() {
     const created = await kb.create({ ...form.value, name: form.value.name.trim() })
     showCreate.value = false
     form.value = { name: '', description: '', chunk_size: 512, chunk_overlap: 50, qa_enabled: false }
-    router.push(`/kb/${created.id}`)
+    router.push(`/admin/kb/${created.id}`)
   } catch (e: any) {
     err.value = e.response?.data?.detail || e.message
   } finally {
@@ -59,7 +65,7 @@ async function onDelete(id: number, name: string) {
       <RouterLink
         v-for="item in kb.list"
         :key="item.id"
-        :to="`/kb/${item.id}`"
+        :to="`/admin/kb/${item.id}`"
         class="card flex items-center gap-4 p-5 transition-all hover:border-claude-accent/40 hover:shadow-md"
       >
         <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-claude-accent/10 text-claude-accent">
@@ -79,6 +85,14 @@ async function onDelete(id: number, name: string) {
             <span>切块 {{ item.chunk_size }}/{{ item.chunk_overlap }}</span>
           </div>
         </div>
+        <button
+          class="btn-ghost text-xs"
+          :class="item.is_public ? 'text-emerald-600 hover:bg-emerald-50' : 'text-claude-muted hover:bg-claude-border/40'"
+          :title="item.is_public ? '已公开（公众可用于问书院/答题）· 点击转为私有' : '私有 · 点击设为公开'"
+          @click.prevent.stop="togglePublic(item)"
+        >
+          {{ item.is_public ? '● 公开' : '○ 私有' }}
+        </button>
         <button
           class="btn-ghost text-xs text-red-600 hover:bg-red-50"
           @click.prevent.stop="onDelete(item.id, item.name)"

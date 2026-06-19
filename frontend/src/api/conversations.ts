@@ -20,6 +20,7 @@ export interface Message {
   role: 'user' | 'assistant' | 'system'
   content: string
   citations: any[] | null
+  images?: any[] | null
   created_at: string
 }
 

@@ -12,6 +12,7 @@ export interface KnowledgeBase {
   qa_model: string | null
   qa_pairs_per_chunk: number
   qdrant_collection: string
+  is_public: boolean
   created_at: string
   document_count: number
   chunk_count: number
@@ -27,6 +28,13 @@ export interface DocumentRow {
   progress: number
   error: string | null
   metadata: Record<string, string | number | boolean | null> | null
+  image_count: number
+  image_preview: Array<{
+    src: string
+    page?: number | null
+    caption?: string
+    kind?: string
+  }>
   created_at: string
   updated_at: string
 }

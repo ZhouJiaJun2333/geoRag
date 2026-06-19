@@ -30,6 +30,64 @@ _MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
 _PDF_MAGIC = b"%PDF"
 
 
+def _doc_out(
+    doc: Document,
+    *,
+    image_count: int = 0,
+    image_preview: list[dict] | None = None,
+) -> DocumentOut:
+    data = DocumentOut.model_validate(doc)
+    data.image_count = int(image_count or 0)
+    data.image_preview = image_preview or []
+    return data
+
+
+async def _image_summaries(
+    db: AsyncSession,
+    doc_ids: list[int],
+    *,
+    preview_limit: int = 4,
+) -> dict[int, dict]:
+    if not doc_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(Chunk.document_id, Chunk.meta).where(Chunk.document_id.in_(doc_ids))
+        )
+    ).all()
+    out: dict[int, dict] = {
+        doc_id: {"image_count": 0, "image_preview": [], "_seen": set()} for doc_id in doc_ids
+    }
+    for doc_id, meta in rows:
+        if not isinstance(meta, dict):
+            continue
+        images = meta.get("images")
+        if not isinstance(images, list):
+            continue
+        bucket = out.setdefault(doc_id, {"image_count": 0, "image_preview": [], "_seen": set()})
+        seen: set = bucket["_seen"]
+        for im in images:
+            if not isinstance(im, dict):
+                continue
+            src = im.get("src")
+            if not src or src in seen:
+                continue
+            seen.add(src)
+            bucket["image_count"] += 1
+            if len(bucket["image_preview"]) < preview_limit:
+                bucket["image_preview"].append(
+                    {
+                        "src": src,
+                        "page": im.get("page"),
+                        "caption": im.get("caption") or "",
+                        "kind": im.get("kind") or "mineru",
+                    }
+                )
+    for value in out.values():
+        value.pop("_seen", None)
+    return out
+
+
 async def _check_doc_read(db: AsyncSession, user: User, doc: Document) -> None:
     kb, member = await _load_kb_and_member(db, user, doc.kb_id)
     if kb.owner_id != user.id and member is None:
@@ -55,7 +113,15 @@ async def list_documents(
             select(Document).where(Document.kb_id == kb.id).order_by(desc(Document.created_at))
         )
     ).scalars().all()
-    return rows
+    summaries = await _image_summaries(db, [doc.id for doc in rows])
+    return [
+        _doc_out(
+            doc,
+            image_count=summaries.get(doc.id, {}).get("image_count", 0),
+            image_preview=summaries.get(doc.id, {}).get("image_preview", []),
+        )
+        for doc in rows
+    ]
 
 
 @router.post("/upload", response_model=DocumentOut, status_code=201)
@@ -122,7 +188,7 @@ async def upload_document(
         await db.commit()
         raise HTTPException(500, f"无法启动后台任务: {e}")
 
-    return doc
+    return _doc_out(doc)
 
 
 @router.get("/{doc_id}", response_model=DocumentOut)
@@ -137,7 +203,12 @@ async def get_document(
     if doc is None:
         raise HTTPException(404, "文档不存在")
     await _check_doc_read(db, user, doc)
-    return doc
+    summaries = await _image_summaries(db, [doc.id])
+    return _doc_out(
+        doc,
+        image_count=summaries.get(doc.id, {}).get("image_count", 0),
+        image_preview=summaries.get(doc.id, {}).get("image_preview", []),
+    )
 
 
 @router.patch("/{doc_id}/metadata", response_model=DocumentOut)
@@ -170,7 +241,12 @@ async def update_document_metadata(
     doc.meta = cleaned
     await db.commit()
     await db.refresh(doc)
-    return doc
+    summaries = await _image_summaries(db, [doc.id])
+    return _doc_out(
+        doc,
+        image_count=summaries.get(doc.id, {}).get("image_count", 0),
+        image_preview=summaries.get(doc.id, {}).get("image_preview", []),
+    )
 
 
 @router.delete("/{doc_id}", status_code=204)
@@ -186,8 +262,10 @@ async def delete_document(
         raise HTTPException(404, "文档不存在")
     await _check_doc_write(db, user, doc)
 
-    # Remove vectors
-    delete_by_document(collection_name_for_kb(doc.kb_id), doc.id)
+    # Remove vectors only when vector retrieval is enabled. Cloud deployments
+    # can run BM25-only with no Qdrant service.
+    if settings.rag_vector_enabled:
+        delete_by_document(collection_name_for_kb(doc.kb_id), doc.id)
 
     # Remove file
     try:
@@ -312,8 +390,9 @@ async def reingest_document(
         raise HTTPException(404, "文档不存在")
     await _check_doc_write(db, user, doc)
 
-    # Clear old chunks + vectors
-    delete_by_document(collection_name_for_kb(doc.kb_id), doc.id)
+    # Clear old chunks + vectors. Skip Qdrant in BM25-only deployments.
+    if settings.rag_vector_enabled:
+        delete_by_document(collection_name_for_kb(doc.kb_id), doc.id)
     from app.models.chunk import Chunk
     from sqlalchemy import delete as sa_delete
 
@@ -328,4 +407,4 @@ async def reingest_document(
     from app.workers.tasks import ingest_document_task
 
     ingest_document_task.delay(doc.id)
-    return doc
+    return _doc_out(doc)

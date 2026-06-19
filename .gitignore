@@ -17,6 +17,19 @@ dist/
 # Generated outputs
 output/
 mineru_out/
+models/
+pdf/
+yzsfxy/
+书院文化图片/
+*.docx
+
+# Large data dumps / archives (do NOT commit — GitHub rejects >100MB)
+*.zip
+源码.zip
+georag_local.sql
+migration/
+deploy/tencent/*.tar
+deploy/tencent/*.gz
 
 # OS / IDE
 .DS_Store

@@ -47,6 +47,11 @@ function fmtBytes(n: number) {
 function metadataEntries(doc: DocumentRow) {
   return Object.entries(doc.metadata || {}).filter(([, v]) => v !== null && v !== '').slice(0, 3)
 }
+
+function docImageUrl(im: { src: string; kind?: string }) {
+  const root = im.kind === 'academy' ? '/api/v1/assets/academy/' : '/api/v1/assets/mineru/'
+  return root + im.src
+}
 </script>
 
 <template>
@@ -99,6 +104,19 @@ function metadataEntries(doc: DocumentRow) {
               <div class="h-full bg-claude-accent transition-all" :style="{ width: `${d.progress}%` }" />
             </div>
             <p v-if="d.error" class="mt-1 line-clamp-2 text-[11px] text-red-600">{{ d.error }}</p>
+            <div v-if="d.image_preview?.length" class="mt-2 flex items-center gap-1.5">
+              <img
+                v-for="im in d.image_preview.slice(0, 4)"
+                :key="im.src"
+                :src="docImageUrl(im)"
+                :alt="im.caption || d.filename"
+                class="h-9 w-9 rounded-md border border-white object-cover shadow-sm"
+                loading="lazy"
+              />
+              <span class="ml-1 rounded bg-white/80 px-1.5 py-0.5 text-[10px] text-claude-muted">
+                {{ d.image_count }} 张图
+              </span>
+            </div>
             <div v-if="metadataEntries(d).length" class="mt-1 flex flex-wrap gap-1">
               <span
                 v-for="[key, value] in metadataEntries(d)"

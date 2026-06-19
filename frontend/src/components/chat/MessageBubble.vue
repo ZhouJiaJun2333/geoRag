@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { renderMarkdown } from '@/utils/markdown'
 import type { UiMessage } from '@/stores/chat'
 import CitationDrawer, { type Citation } from './CitationDrawer.vue'
+import LazyGalleryImage from './LazyGalleryImage.vue'
 
 const props = defineProps<{ msg: UiMessage }>()
 const emit = defineEmits<{
@@ -23,6 +24,42 @@ const citations = computed<Citation[]>(() => (props.msg.citations as Citation[])
 const thinkOpen = ref(true)
 const copied = ref(false)
 
+// 图文: prefer the live `images` event payload; otherwise reconstruct the
+// gallery from persisted citations[].images so saved conversations still show
+// figures. Deduped by src, capped for layout.
+interface GalleryImage { src: string; page?: number | null; caption?: string; kind?: string }
+function encodeAssetPath(src: string): string {
+  return String(src)
+    .replace(/^\/+/, '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((part) => encodeURIComponent(part))
+    .join('/')
+}
+function imageUrl(im: GalleryImage): string {
+  const mount = im.kind === 'academy' ? 'academy' : 'mineru'
+  return `/api/v1/assets/${mount}/${encodeAssetPath(im.src)}`
+}
+function thumbUrl(im: GalleryImage): string {
+  const mount = im.kind === 'academy' ? 'academy' : 'mineru'
+  return `/api/v1/assets/thumb/${mount}/${encodeAssetPath(im.src)}?w=288&h=192`
+}
+const gallery = computed<GalleryImage[]>(() => {
+  const raw: GalleryImage[] =
+    (props.msg.images as GalleryImage[] | undefined) ||
+    citations.value.flatMap((c: any) => (c.images as GalleryImage[]) || [])
+  const seen = new Set<string>()
+  const out: GalleryImage[] = []
+  for (const im of raw) {
+    if (!im?.src || seen.has(im.src)) continue
+    seen.add(im.src)
+    out.push(im)
+    if (out.length >= 4) break
+  }
+  return out
+})
+const lightbox = ref<GalleryImage | null>(null)
+
 function selectByIdx(idx: number) {
   const c = citations.value.find((x) => x.idx === idx)
   if (c) activeCitation.value = c
@@ -41,7 +78,7 @@ async function copyResponse() {
 </script>
 
 <template>
-  <div class="group flex w-full" :class="isUser ? 'justify-end' : 'justify-start'">
+  <div class="message-bubble group flex w-full" :class="isUser ? 'justify-end' : 'justify-start'">
     <div
       :class="[
         isUser
@@ -78,6 +115,22 @@ async function copyResponse() {
         </details>
 
         <div class="md-body assistant-md" v-html="html" />
+
+        <div v-if="gallery.length" class="mt-4">
+          <div class="mb-2 text-xs text-claude-muted">相关图片 ›</div>
+          <div class="flex flex-wrap gap-2">
+            <LazyGalleryImage
+              v-for="im in gallery"
+              :key="im.src"
+              :src="thumbUrl(im)"
+              :fallback-src="imageUrl(im)"
+              :alt="im.caption || '书院配图'"
+              :caption="im.caption"
+              :page="im.page"
+              @click="lightbox = im"
+            />
+          </div>
+        </div>
 
         <div v-if="citations.length" class="mt-4">
           <div class="mb-2 text-xs text-claude-muted">相关引用 ›</div>
@@ -139,12 +192,33 @@ async function copyResponse() {
     @close="drawerOpen = false"
     @select="selectByIdx"
   />
+
+  <Teleport to="body">
+    <div
+      v-if="lightbox"
+      class="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-6"
+      @click="lightbox = null"
+    >
+      <img
+        :src="imageUrl(lightbox)"
+        :alt="lightbox.caption || '书院配图'"
+        class="max-h-[85vh] max-w-[90vw] rounded-lg object-contain shadow-2xl"
+      />
+      <div v-if="lightbox.caption || lightbox.page" class="mt-3 max-w-[90vw] text-center text-sm text-white/80">
+        {{ lightbox.caption || '' }}<span v-if="lightbox.page" class="ml-2 text-white/50">p.{{ lightbox.page }}</span>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style>
 .assistant-md {
   font-size: 16px;
   line-height: 1.66;
+}
+.message-bubble {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
 }
 .assistant-md > *:first-child {
   margin-top: 0;

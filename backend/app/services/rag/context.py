@@ -7,10 +7,16 @@ from app.core.config import settings
 from app.services.rag.retriever import RetrievedChunk
 
 _DEFAULT_INSTRUCTION = (
-    "你是一个基于本地知识库的研究助手。回答必须优先依据「已命中问答库」和「参考资料」。"
-    "如果资料足够，请在相应句末标注引用编号，例如 [1]。"
-    "如果资料不足，请先说明「资料中未提及」或「资料不足以确认」，再在单独的「模型补充」段落中补充通用知识。"
+    "你是一个基于知识库的江西书院问答助手。回答必须优先依据「已命中问答库」和「参考资料」。\n"
+    "【引用规范】凡用到某条资料，就在该句末标注其编号；用到多条要分别标注，例如 [1][3]。"
+    "不要把所有内容都只标 [1]——有几条相关就用几个编号，鼓励引用多个来源。\n"
+    "【资料不足】若资料不足，请先说明「资料中未提及」或「资料不足以确认」，再在单独的「模型补充」段落补充通用知识，"
     "不要把模型补充伪装成知识库事实。"
+)
+
+_IMAGE_INSTRUCTION = (
+    "【配图】系统会自动在你的回答下方展示与该书院相关的图片，你无需也无法自行生成或绘制图片。"
+    "若用户索要图片，直接说「下方已附上相关图片」并据图简要描述即可，切勿回复「我无法生成图片」之类。"
 )
 
 
@@ -70,6 +76,47 @@ def _render_structured_extras(r: RetrievedChunk) -> str:
     return "\n\n".join(extras_lines)
 
 
+def _chunk_images(r: RetrievedChunk) -> list[dict]:
+    if not r.meta:
+        return []
+    imgs = r.meta.get("images")
+    return imgs if isinstance(imgs, list) else []
+
+
+def collect_images(
+    retrieved: list[RetrievedChunk],
+    *,
+    max_images: int | None = None,
+) -> list[dict]:
+    """Aggregate unique figures across retrieved chunks (book reading order).
+
+    Returns ``[{"src", "page", "caption", "filename"}]`` — ``src`` is the web
+    path under the ``/api/v1/assets/mineru`` static mount. Deduped by ``src``,
+    capped to ``max_images`` (defaults to ``settings.rag_max_images``).
+    """
+    cap = int(max_images if max_images is not None else settings.rag_max_images)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for r in retrieved:
+        for im in _chunk_images(r):
+            src = im.get("src")
+            if not src or src in seen:
+                continue
+            seen.add(src)
+            out.append(
+                {
+                    "src": src,
+                    "page": im.get("page") or r.page,
+                    "caption": im.get("caption") or "",
+                    "filename": r.filename,
+                    "kind": "mineru",
+                }
+            )
+            if len(out) >= cap:
+                return out
+    return out
+
+
 def _matched_qa(r: RetrievedChunk) -> dict | None:
     if not r.meta:
         return None
@@ -82,11 +129,14 @@ def build_rag_system_prompt(
     retrieved: list[RetrievedChunk],
     *,
     max_chars_per_chunk: int = 400,
+    include_image_instruction: bool = True,
 ) -> str:
     parts: list[str] = []
     if base_system and base_system.strip():
         parts.append(base_system.strip())
     parts.append(_DEFAULT_INSTRUCTION)
+    if include_image_instruction:
+        parts.append(_IMAGE_INSTRUCTION)
 
     if retrieved:
         direct_hits: list[str] = []
@@ -135,6 +185,15 @@ def build_rag_system_prompt(
                 body = body[:remaining].rstrip() + "…"
             used_chars += len(body)
             parts.append(f"[{i}] 《{r.filename}》 {page_str}\n{body}")
+        # 图文: if any retrieved chunk carries figures, tell the model the
+        # images shown to it correspond to these academies so it can describe
+        # them when relevant.
+        if include_image_instruction and any(_chunk_images(r) for r in retrieved):
+            parts.append(
+                "---\n# 配图说明\n本次已随消息附上与上述书院相关的图片，并会自动展示在你回答的下方。"
+                "你可以结合图片描述书院的建筑、景观、碑刻文物等，但不要虚构图中不存在的细节；"
+                "不要声称自己无法生成或提供图片（图片由系统负责展示）。"
+            )
     else:
         parts.append("---\n# 参考资料\n（本次检索未命中相关资料）")
 
@@ -181,6 +240,7 @@ def citations_payload(
                 "has_table": has_table,
                 "has_formula": has_formula,
                 "structured_preview": structured_preview,
+                "images": _chunk_images(r),
             }
         )
     return out

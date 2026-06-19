@@ -18,6 +18,7 @@ from typing import Iterable
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.services.academies import detect_academies
 from app.models.chunk import Chunk
 from app.models.document import Document
 from app.services.rag.bm25_cache import score_query as bm25_score_query
@@ -108,15 +109,19 @@ def retrieve(
     candidate_k = top_k * settings.rerank_candidate_factor if rerank else top_k
 
     # --- Channel 1: vector search (Qdrant) ---
+    # Disabled in the 书院/MiMo build (no local embedding model). When off we
+    # skip embed + Qdrant entirely and rely on BM25 keyword retrieval below.
     vector_scores: dict[int, float] = {}
-    try:
-        vec = embed_texts([query], model=embed_model)[0]
-    except Exception as e:
-        log.warning("embed failed: %s — vector channel disabled", e)
-        vec = None
-
     qa_scores: dict[int, float] = {}
     matched_qa: dict[int, dict] = {}
+    vec = None
+    if settings.rag_vector_enabled:
+        try:
+            vec = embed_texts([query], model=embed_model)[0]
+        except Exception as e:
+            log.warning("embed failed: %s — vector channel disabled", e)
+            vec = None
+
     if vec is not None:
         for kb_id in kb_ids:
             collection = collection_name_for_kb(kb_id)
@@ -228,6 +233,18 @@ def retrieve(
                 meta=meta,
             )
         )
+
+    # --- Academy-name boost ---
+    # When the question names a specific 书院, promote chunks whose text mentions
+    # that academy so its own section wins over incidental matches elsewhere in
+    # the book. Applied before rerank/truncation so a strong name hit survives.
+    names = detect_academies(query)
+    if names and out:
+        def _name_bonus(r: RetrievedChunk) -> float:
+            text = r.text or ""
+            return 0.05 * sum(1 for n in names if n in text)
+
+        out.sort(key=lambda r: r.score + _name_bonus(r), reverse=True)
 
     # --- Rerank (optional) ---
     if rerank and out:

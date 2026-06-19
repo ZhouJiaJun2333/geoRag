@@ -49,6 +49,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list | None
+    images: list | None = None
     created_at: datetime
 
     class Config:

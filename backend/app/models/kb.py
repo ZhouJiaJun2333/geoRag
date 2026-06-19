@@ -28,6 +28,8 @@ class KnowledgeBase(Base):
     # Hard upper bound kept at 3 to keep generation cost bounded.
     qa_pairs_per_chunk: Mapped[int] = mapped_column(Integer, default=2)
     qdrant_collection: Mapped[str] = mapped_column(String(128), unique=True)
+    # 公开知识库：任何登录用户可读（供公开官网的问书院/答题/名人对话使用）。
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 

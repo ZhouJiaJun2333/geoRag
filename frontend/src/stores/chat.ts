@@ -19,6 +19,7 @@ export interface UiMessage {
   content: string
   thinking?: string
   citations?: any[] | null
+  images?: any[] | null
   pending?: boolean
   error?: string
   stage?: 'starting' | 'retrieving' | 'thinking' | 'generating'
@@ -54,6 +55,7 @@ export const useChatStore = defineStore('chat', () => {
         role: m.role,
         content: m.content,
         citations: m.citations,
+        images: m.images,
       }))
     } finally {
       loading.value = false
@@ -137,6 +139,8 @@ export const useChatStore = defineStore('chat', () => {
             assistantMsg.statusText = '直接生成'
           } else if (event === 'citations') {
             assistantMsg.citations = data.items ?? []
+          } else if (event === 'images') {
+            assistantMsg.images = data.items ?? []
           } else if (event === 'warning') {
             assistantMsg.stage = 'generating'
             assistantMsg.statusText = '继续生成'
@@ -161,6 +165,9 @@ export const useChatStore = defineStore('chat', () => {
           }
         },
         onError: (e) => {
+          if (/SSE 403:/.test(e.message) && /知识库|鐭ヨ瘑搴/.test(e.message)) {
+            settings.state.kb_ids = []
+          }
           assistantMsg.error = e.message
           assistantMsg.pending = false
           assistantMsg.stage = undefined

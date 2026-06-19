@@ -4,6 +4,14 @@ from celery import Celery
 
 from app.core.config import settings
 
+if settings.hf_endpoint.strip():
+    os.environ["HF_ENDPOINT"] = settings.hf_endpoint
+else:
+    os.environ.pop("HF_ENDPOINT", None)
+if settings.hf_home.strip():
+    os.environ["HF_HOME"] = settings.hf_home
+os.environ["MINERU_MODEL_SOURCE"] = settings.mineru_model_source
+
 _LOCAL = "localhost,127.0.0.1,::1"
 for _k in ("NO_PROXY", "no_proxy"):
     _existing = os.environ.get(_k, "")
